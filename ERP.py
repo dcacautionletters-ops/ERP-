@@ -32,20 +32,15 @@ st.markdown("""
     """, unsafe_allow_html=True)
 
 # --- 2. AUTHENTICATION ---
-if 'authenticated' not in st.session_state:
-    st.session_state.authenticated = False
-
+if 'authenticated' not in st.session_state: st.session_state.authenticated = False
 if not st.session_state.authenticated:
     st.markdown('<p class="welcome-note">VMS Reporting System</p>', unsafe_allow_html=True)
     col1, col2, col3 = st.columns([1, 1.4, 1])
     with col2:
         p = st.text_input("Password", type="password")
         if st.button("Access Dashboard", use_container_width=True):
-            if p == MASTER_PASSWORD:
-                st.session_state.authenticated = True
-                st.rerun()
-            else:
-                st.error("Access Denied")
+            if p == MASTER_PASSWORD: st.session_state.authenticated = True; st.rerun()
+            else: st.error("Access Denied")
     st.stop()
 
 # --- 3. CORE LOGIC ---
@@ -60,10 +55,12 @@ def is_valid_subject(subject_name):
 def get_bracket_summary(data_df, cols, subjects, threshold):
     summary_data = []
     for sub in subjects:
+        # Rounding to 2 decimal places for 100% accuracy in bracket matching
         sub_vals = pd.to_numeric(data_df[data_df[cols['subject']] == sub][cols['attendance']], errors='coerce').dropna().round(2)
         
         b1 = len(sub_vals[(sub_vals >= 0) & (sub_vals < 50)])
         b2 = len(sub_vals[(sub_vals >= 50) & (sub_vals < 60)])
+        # SPLIT 60-69.99 into two columns as requested
         b3a = len(sub_vals[(sub_vals >= 60) & (sub_vals < 64.5)])
         b3b = len(sub_vals[(sub_vals >= 64.5) & (sub_vals < 70)])
         b4 = len(sub_vals[(sub_vals >= 70) & (sub_vals < 75)])
@@ -74,7 +71,7 @@ def get_bracket_summary(data_df, cols, subjects, threshold):
         if threshold > 50: row["50.00-59.99"] = b2; total += b2
         if threshold > 60:
             row["60.00-64.49"] = b3a
-            row["64.50-69.99"] = b3b
+            row["64.50-69.99"] = b3b # Set to 69.99 to ensure "nothing is missed"
             total += (b3a + b3b)
         if threshold > 70: row["70.00-74.99"] = b4; total += b4
             
@@ -109,11 +106,8 @@ def process_grid(data_df, cols, batch_subjects, low_thresh, high_thresh, show_al
     data_df = data_df.copy()
     data_df[cols['attendance']] = pd.to_numeric(data_df[cols['attendance']], errors='coerce').round(2)
     
-    try:
-        full_grid = data_df.pivot_table(index=[cols['roll'], cols['name'], cols['batch'], cols['sem']],
-                                        columns=cols['subject'], values=cols['attendance'], sort=False).reset_index()
-    except:
-        return None, None
+    full_grid = data_df.pivot_table(index=[cols['roll'], cols['name'], cols['batch'], cols['sem']],
+                                    columns=cols['subject'], values=cols['attendance'], sort=False).reset_index()
     
     final_subjects = [s for s in batch_subjects if is_valid_subject(s)]
     for sub in final_subjects:
@@ -124,6 +118,7 @@ def process_grid(data_df, cols, batch_subjects, low_thresh, high_thresh, show_al
     full_grid['Theory Avg'] = full_grid[theory_cols].mean(axis=1).round(2)
     full_grid['Final Avg'] = full_grid[final_subjects].mean(axis=1).round(2)
     
+    # Range Mask Logic (Strict Boundary)
     grid_mask = (full_grid[final_subjects] >= low_thresh) & (full_grid[final_subjects] <= high_thresh)
     
     if show_all:
@@ -143,9 +138,7 @@ def process_grid(data_df, cols, batch_subjects, low_thresh, high_thresh, show_al
     
     shortage_grid.insert(0, 'Sl No.', range(1, len(shortage_grid) + 1))
     final_cols = ['Sl No.', cols['roll'], cols['name'], cols['batch'], cols['sem']] + final_subjects + ['Subjects in Range', 'Theory Avg', 'Final Avg']
-    
-    count_row_vals = ["", "", "", "", f"Count ({low_thresh}-{high_thresh}%)"] + [sub_counts[s] for s in final_subjects] + ["", "", ""]
-    count_row = pd.DataFrame([count_row_vals], columns=final_cols)
+    count_row = pd.DataFrame([["", "", "", "", f"Count ({low_thresh}-{high_thresh}%)"] + [sub_counts[s] for s in final_subjects] + ["", "", ""]], columns=final_cols)
     shortage_grid = pd.concat([shortage_grid, count_row], ignore_index=True)
     
     return shortage_grid, sub_counts
@@ -180,9 +173,7 @@ if uploaded_file:
         with c_h: high_v = st.number_input("To (%)", 0.00, 100.00, 75.00, 0.01, format="%.2f")
         dept_choice = st.selectbox("Select Department", ["All Departments"] + sorted(df['Dept'].unique()))
         exclude_subs = st.multiselect("Exclude Subjects", sorted(df[c_map['subject']].unique()))
-        if st.button("Logout"): 
-            st.session_state.authenticated = False
-            st.rerun()
+        if st.button("Logout"): st.session_state.authenticated = False; st.rerun()
 
     if exclude_subs: df = df[~df[c_map['subject']].isin(exclude_subs)]
     active_depts = [dept_choice] if dept_choice != "All Departments" else sorted(df['Dept'].unique())
@@ -201,14 +192,17 @@ if uploaded_file:
                     s_df = d_df[d_df[c_map['batch']].astype(str).str.contains(series.split()[0]) & d_df[c_map['batch']].astype(str).str.contains(series.split()[-1])]
                     s_subs = sorted([s for s in s_df[c_map['subject']].unique() if is_valid_subject(s)])
                     
+                    # GEN SHEET
                     gen, _ = process_grid(s_df, c_map, s_subs, low_v, high_v, show_all=False)
                     if gen is not None:
                         with st.expander(f"👁️ {series} ({low_v}% - {high_v}%)"): st.dataframe(gen, hide_index=True)
                         sn = f"{series} GEN"[:31]
                         gen.to_excel(writer, sheet_name=sn, index=False)
+                        # Appending updated split summary
                         get_bracket_summary(s_df, c_map, s_subs, high_v).to_excel(writer, sheet_name=sn, startrow=len(gen)+2, index=False)
                         apply_styles(writer.sheets[sn], high_v)
 
+                    # GEN ALL
                     all_g, _ = process_grid(s_df, c_map, s_subs, low_v, high_v, show_all=True)
                     if all_g is not None:
                         sn_all = f"{series} GEN ALL"[:31]
@@ -238,7 +232,7 @@ if uploaded_file:
                 c1, c2 = st.columns(2)
                 with c1: 
                     st.plotly_chart(px.bar(sum_df, x='Section', y='Count', color='Section',
-                                     title="Section Distribution", color_discrete_sequence=px.colors.qualitative.Pastel,
+                                     title="Colorful Section Distribution", color_discrete_sequence=px.colors.qualitative.Pastel,
                                      template="plotly_dark"), use_container_width=True)
                 with c2:
                     if not subject_impact.empty and subject_impact.sum() > 0:
@@ -246,10 +240,9 @@ if uploaded_file:
                         impact_df.columns = ['Subject', 'Students']
                         impact_df = impact_df[impact_df['Students'] > 0]
                         st.plotly_chart(px.pie(impact_df, names='Subject', values='Students', hole=0.4, 
-                                         title=f"Subject Impact", color_discrete_sequence=px.colors.qualitative.Set3,
+                                         title=f"Colorful Subject Impact", color_discrete_sequence=px.colors.qualitative.Set3,
                                          template="plotly_dark"), use_container_width=True)
                 sum_df.to_excel(writer, sheet_name='SUMMARY', index=False)
-            else:
-                st.info("No data in current range.")
+            else: st.info("No data in current range.")
 
-    st.download_button(f"📥 Download Final Report", output.getvalue(), "VMS_Report.xlsx", use_container_width=True)
+    st.download_button(f"📥 Download Report", output.getvalue(), "VMS_Report.xlsx", use_container_width=True)
